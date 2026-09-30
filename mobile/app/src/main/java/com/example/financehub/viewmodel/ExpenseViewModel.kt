@@ -153,8 +153,12 @@ class ExpenseViewModel(private val repository: ExpenseRepository) : ViewModel() 
 
     @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
     fun getReccomendations(tagId: Int) {
+        // Captured here, not inside the coroutine, so the confirmed set is the selection as it
+        // stood when the tag was clicked rather than whatever it has become by the time this runs
+        val confirmedTagIds = _selectedTags.value.map { it.tagID }.toSet()
         viewModelScope.launch {
-            val recs = reccommendationService.getTagReccomendations(tagId) - _selectedTags.value
+            val recs = reccommendationService.getTagReccomendations(tagId, confirmedTagIds) -
+                    _selectedTags.value
             if (_reccommendedTags.value.isNotEmpty()) {
                 val tagRefMap = mutableMapOf<Int, TagRef>()
                 recs.associateByTo(tagRefMap){it.tagID}
