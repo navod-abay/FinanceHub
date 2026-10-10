@@ -1,8 +1,6 @@
 package com.example.financehub.viewmodel
 
-import android.os.Build
 import android.util.Log
-import androidx.annotation.RequiresApi
 import androidx.compose.material3.Text
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateListOf
@@ -123,7 +121,6 @@ class ExpenseViewModel(private val repository: ExpenseRepository) : ViewModel() 
     private var _newTagText = MutableStateFlow<String>("")
     val newTagText = _newTagText.asStateFlow()
 
-    @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
     fun clickRecommendedTag(tag: TagRef) {
             _selectedTags.value = if (_selectedTags.value.contains(tag)) {
                 _reccommendedTags.value.filter { tag.tagID != it.tagID }
@@ -136,7 +133,6 @@ class ExpenseViewModel(private val repository: ExpenseRepository) : ViewModel() 
 
     }
 
-    @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
     fun clickSuggestedTag(tag: TagRef) {
         _selectedTags.value = if(_selectedTags.value.contains(tag)) {
             _selectedTags.value - tag
@@ -151,7 +147,6 @@ class ExpenseViewModel(private val repository: ExpenseRepository) : ViewModel() 
         _selectedTags.value -= tag
     }
 
-    @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
     fun getReccomendations(tagId: Int) {
         // Captured here, not inside the coroutine, so the confirmed set is the selection as it
         // stood when the tag was clicked rather than whatever it has become by the time this runs
@@ -166,10 +161,10 @@ class ExpenseViewModel(private val repository: ExpenseRepository) : ViewModel() 
                 val existingNotRecommendedTagRef = mutableListOf<TagRef>()
                 _reccommendedTags.value.forEach {
                     if (tagRefMap.contains(it.tagID) &&  newRecs.size < maxRecommendedTags) {
-                        newRecs.addLast(it)
+                        newRecs.add(it)
                         tagRefMap.remove(it.tagID)
                     }else {
-                        existingNotRecommendedTagRef.addLast(it)
+                        existingNotRecommendedTagRef.add(it)
                     }
                 }
 
@@ -177,12 +172,12 @@ class ExpenseViewModel(private val repository: ExpenseRepository) : ViewModel() 
                 for (tagRef in newPreviouslyUnrecommendedTagRef) {
                     if (newRecs.size > maxRecommendedTags)
                         break
-                    newRecs.addLast(tagRef)
+                    newRecs.add(tagRef)
                 }
                 for (tagRef in existingNotRecommendedTagRef) {
                     if (newRecs.size > maxRecommendedTags)
                         break
-                    newRecs.addLast(tagRef)
+                    newRecs.add(tagRef)
                 }
                 _reccommendedTags.value = newRecs
 

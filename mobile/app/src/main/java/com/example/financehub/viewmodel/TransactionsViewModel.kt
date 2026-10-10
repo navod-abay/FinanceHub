@@ -1,7 +1,5 @@
 package com.example.financehub.viewmodel
 
-import android.os.Build
-import androidx.annotation.RequiresApi
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.graphics.vector.PathNode
 import androidx.lifecycle.ViewModel
@@ -46,7 +44,6 @@ class TransactionsViewModel(private val repository: ExpenseRepository) : ViewMod
     val newTagText = _newTagText.asStateFlow()
     val newlyAddedTags = mutableStateListOf<String>()
 
-    @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
     fun clickSuggestedTag(tag: TagRef) {
         _selectedTags.value = if(_selectedTags.value.contains(tag)) {
             _selectedTags.value - tag
@@ -57,11 +54,17 @@ class TransactionsViewModel(private val repository: ExpenseRepository) : ViewMod
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    fun getReccomendations(tagId: Int) {
-        // Captured here, not inside the coroutine, so the confirmed set is the selection as it
-        // stood when the tag was clicked rather than whatever it has become by the time this runs
-        val confirmedTagIds = _selectedTags.value.map { it.tagID }.toSet()
+    /**
+     * @param tagId the tag the walk starts from
+     * @param confirmedTagIds tags that filter the walk; defaults to the current selection, which is
+     *   read synchronously here so it is the selection as it stood when the tag was clicked rather
+     *   than whatever it has become by the time the coroutine runs. The start tag is never part of
+     *   its own confirmed profile.
+     */
+    fun getReccomendations(
+        tagId: Int,
+        confirmedTagIds: Set<Int> = _selectedTags.value.map { it.tagID }.toSet() - tagId
+    ) {
         viewModelScope.launch {
             val recs = reccommendationService.getTagReccomendations(tagId, confirmedTagIds) -
                     _selectedTags.value
@@ -72,10 +75,10 @@ class TransactionsViewModel(private val repository: ExpenseRepository) : ViewMod
                 val existingNotRecommendedTagRef = mutableListOf<TagRef>()
                 _reccommendedTags.value.forEach {
                     if (tagRefMap.contains(it.tagID) &&  newRecs.size < maxRecommendedTags) {
-                        newRecs.addLast(it)
+                        newRecs.add(it)
                         tagRefMap.remove(it.tagID)
                     }else {
-                        existingNotRecommendedTagRef.addLast(it)
+                        existingNotRecommendedTagRef.add(it)
                     }
                 }
 
@@ -83,12 +86,12 @@ class TransactionsViewModel(private val repository: ExpenseRepository) : ViewMod
                 for (tagRef in newPreviouslyUnrecommendedTagRef) {
                     if (newRecs.size > maxRecommendedTags)
                         break
-                    newRecs.addLast(tagRef)
+                    newRecs.add(tagRef)
                 }
                 for (tagRef in existingNotRecommendedTagRef) {
                     if (newRecs.size > maxRecommendedTags)
                         break
-                    newRecs.addLast(tagRef)
+                    newRecs.add(tagRef)
                 }
                 _reccommendedTags.value = newRecs
 
@@ -110,7 +113,6 @@ class TransactionsViewModel(private val repository: ExpenseRepository) : ViewMod
         _newTagText.value = newQuery
     }
 
-    @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
     fun clickRecommendedTag(tag: TagRef) {
         _selectedTags.value = if (_selectedTags.value.contains(tag)) {
             _reccommendedTags.value.filter { tag.tagID != it.tagID }
@@ -125,10 +127,32 @@ class TransactionsViewModel(private val repository: ExpenseRepository) : ViewMod
 
     fun selectExpenseForEdit(expense: ExpenseWithTags) {
         _selectedExpense.value = expense
+
+        // Seed the editable tag state from the expense, otherwise the form opens with no chips -
+        // or worse, with the previously edited expense's tags still selected.
+        val existingTags = expense.tags.map { TagRef(it.tagID, it.tag) }
+        _selectedTags.value = existingTags.toSet()
+        newlyAddedTags.clear()
+        _newTagText.value = ""
+        _reccommendedTags.value = emptyList()
+
+        // Recommend from what the expense already carries, the way creation recommends after each
+        // tag is picked: the last tag starts the walk, the rest filter it.
+        if (existingTags.isNotEmpty()) {
+            val startTag = existingTags.last()
+            getReccomendations(
+                tagId = startTag.tagID,
+                confirmedTagIds = existingTags.dropLast(1).map { it.tagID }.toSet()
+            )
+        }
     }
 
     fun clearSelectedExpense() {
         _selectedExpense.value = null
+        _selectedTags.value = emptySet()
+        newlyAddedTags.clear()
+        _newTagText.value = ""
+        _reccommendedTags.value = emptyList()
     }
 
     fun updateExpense(
@@ -168,6 +192,17 @@ class TransactionsViewModel(private val repository: ExpenseRepository) : ViewMod
             started = SharingStarted.Lazily,
             emptyList()
         )
+
+    /**
+     * Suggestions for the edit form's "New Tag" field. Separate from [matchingTags], which serves
+     * the transaction list's filter search and is driven by [updateTagSearch].
+     */
+    val tagSuggestions: StateFlow<List<TagRef>> = _newTagText
+        .debounce(300) // Wait for user to stop typing
+        .flatMapLatest { query ->
+            if (query.isBlank()) flowOf(emptyList()) else repository.getMatchingTags(query)
+        }
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val allTags: Flow<List<Tags>> = repository.getAllTags()
 

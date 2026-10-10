@@ -90,22 +90,19 @@ fun ExpenseEditForm(
     var month by remember { mutableStateOf(expense.month.toString()) }
     var date by remember { mutableStateOf(expense.date.toString()) }
     val newlyAddedTags  = viewModel.newlyAddedTags
-    val suggestedTags by viewModel.matchingTags.collectAsState()
+    val suggestedTags by viewModel.tagSuggestions.collectAsState()
     val reccommendedTags by viewModel.reccommendedTags.collectAsState()
 
     val focusManager = LocalFocusManager.current
 
-    // Extract tag strings from the Tags objects
-    val initialTags = expenseWithTags.tags.map { it -> TagRef(it.tagID, it.tag) }.toSet()
+    // The tags the expense was loaded with, used to diff against the selection on submit
+    val initialTags = remember(expenseWithTags) {
+        expenseWithTags.tags.map { TagRef(it.tagID, it.tag) }.toSet()
+    }
     val selectedTags by viewModel.selectedTags.collectAsState()
 
     var showTagDialog by remember { mutableStateOf(false) }
     val newTagText by viewModel.newTagText.collectAsState()
-
-    // Predefined tags (you can modify this list)
-    val predefinedTags = remember {
-        listOf("Food", "Transport", "Entertainment", "Utilities", "Shopping")
-    }
 
     Scaffold(
         topBar = {
@@ -179,64 +176,91 @@ fun ExpenseEditForm(
                 style = MaterialTheme.typography.titleMedium
             )
 
-            // Selected tags
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                items(selectedTags.toList()) { tag ->
-                    InputChip(
-                        selected = true,
-                        onClick = { },
-                        label = { Text(tag.tag) },
-                        trailingIcon = {
-                            IconButton(
-                                onClick = {
-                                    viewModel.deselectTag(tag)
+            // Tags already on this expense, plus any added in this session. Wraps rather than
+            // scrolling so every existing tag is visible at a glance.
+            if (selectedTags.isEmpty() && newlyAddedTags.isEmpty()) {
+                Text(
+                    text = "No tags on this expense",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    selectedTags.forEach { tag ->
+                        InputChip(
+                            selected = true,
+                            onClick = { },
+                            label = { Text(tag.tag) },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = {
+                                        viewModel.deselectTag(tag)
+                                    }
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Remove tag"
+                                    )
                                 }
-                            ) {
-                                Icon(
-                                    Icons.Default.Close,
-                                    contentDescription = "Remove tag"
-                                )
                             }
-                        }
-                    )
-                }
-                items(newlyAddedTags) { tag ->
-                    InputChip(
-                        selected = true,
-                        onClick = { },
-                        label = { Text(tag) },
-                        trailingIcon = {
-                            IconButton(
-                                onClick = {
-                                    newlyAddedTags.remove(tag)
+                        )
+                    }
+                    newlyAddedTags.forEach { tag ->
+                        InputChip(
+                            selected = true,
+                            onClick = { },
+                            label = { Text(tag) },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = {
+                                        newlyAddedTags.remove(tag)
+                                    }
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Remove tag"
+                                    )
                                 }
-                            ) {
-                                Icon(
-                                    Icons.Default.Close,
-                                    contentDescription = "Remove tag"
-                                )
                             }
-                        }
-                    )
+                        )
+                    }
                 }
-                items(suggestedTags) { tag ->
-                    InputChip(
-                        selected = false,
-                        onClick = { viewModel.clickSuggestedTag(tag)},
-                        label = { Text(tag.tag) },
-                    )
-                }
-                items(reccommendedTags) { tag ->
-                    InputChip(
-                        selected = false,
-                        onClick = { viewModel.clickRecommendedTag(tag)},
-                        label = { Text(tag.tag) },
-                    )
-                }
+            }
 
+            // Search matches first, then walk recommendations, both minus what is already selected
+            val unselectedSuggestions = suggestedTags.filterNot { selectedTags.contains(it) }
+            val unselectedRecommendations = reccommendedTags
+                .filterNot { selectedTags.contains(it) || unselectedSuggestions.contains(it) }
+
+            if (unselectedSuggestions.isNotEmpty() || unselectedRecommendations.isNotEmpty()) {
+                Text(
+                    text = "Suggestions",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(unselectedSuggestions) { tag ->
+                        InputChip(
+                            selected = false,
+                            onClick = { viewModel.clickSuggestedTag(tag) },
+                            label = { Text(tag.tag) },
+                        )
+                    }
+                    items(unselectedRecommendations) { tag ->
+                        InputChip(
+                            selected = false,
+                            onClick = { viewModel.clickRecommendedTag(tag) },
+                            label = { Text(tag.tag) },
+                        )
+                    }
+                }
             }
             Column(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
