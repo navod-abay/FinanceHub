@@ -96,6 +96,9 @@ ORDER BY year DESC, month DESC, date DESC
     @Query("SELECT * FROM expenses WHERE expenseID = :expenseId")
     suspend fun getExpenseById(expenseId: Int): Expense?
 
+    @Query("DELETE FROM expenses WHERE expenseID = :expenseId")
+    suspend fun deleteExpenseById(expenseId: Int)
+
     @Query("""
         UPDATE expenses 
         SET serverId = :serverId, lastSyncedAt = :lastSyncedAt, pendingSync = :pendingSync, syncOperation = :syncOperation
@@ -165,4 +168,7 @@ FROM MonthlyTotals;
         SELECT SUM(amount) FROM orderedExpenses WHERE amount < (SELECT Q3 + 2.5 * (Q3 - Q1) FROM Q3, Q1) 
     """)
     fun getOperationalExpensesForTheMonth(currentMonth: Int, currentYear: Int): Flow<Int>
+
+    @Query("SELECT MIN(year * 12 + month - 1) FROM expenses")
+    suspend fun getEarliestMonthIndex(): Int?
 }

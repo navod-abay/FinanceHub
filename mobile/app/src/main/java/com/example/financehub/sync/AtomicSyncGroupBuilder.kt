@@ -3,7 +3,17 @@ package com.example.financehub.sync
 import com.example.financehub.data.database.AppDatabase
 import com.example.financehub.data.database.SyncGroup
 import com.example.financehub.data.database.SyncGroupEntity
-import kotlinx.coroutines.flow.first
+
+/**
+ * wishlist_tags has a composite (wishlistId, tagID) key, but SyncGroupEntity.localId is a
+ * single Long, so both ints are packed into it.
+ */
+internal fun packWishlistTagId(wishlistId: Int, tagId: Int): Long =
+    (wishlistId.toLong() shl 32) or (tagId.toLong() and 0xFFFFFFFFL)
+
+/** Inverse of [packWishlistTagId]: returns (wishlistId, tagId). */
+internal fun unpackWishlistTagId(localId: Long): Pair<Int, Int> =
+    (localId ushr 32).toInt() to localId.toInt()
 
 /**
  * AtomicSyncGroupBuilder groups related entities for atomic synchronization.
@@ -249,14 +259,14 @@ class AtomicSyncGroupBuilder(private val database: AppDatabase) {
             )
             
             // Add associated wishlist_tag relations
-            val wishlistTags = wishlistTagsDao.getTagsForWishlist(wishlistItem.id).first()
+            val wishlistTags = wishlistTagsDao.getWishlistTagsByWishlistId(wishlistItem.id)
             for (wishlistTag in wishlistTags) {
                 if (wishlistTag.pendingSync) {
                     groupEntities.add(
                         SyncGroupEntity(
                             groupId = groupId,
                             entityType = "wishlist_tag",
-                            localId = wishlistTag.tagID.hashCode().toLong(),
+                            localId = packWishlistTagId(wishlistTag.wishlistId, wishlistTag.tagID),
                             operation = wishlistTag.syncOperation ?: "CREATE"
                         )
                     )

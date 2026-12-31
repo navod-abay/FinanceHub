@@ -9,119 +9,91 @@ import java.util.concurrent.TimeUnit
  * Utility class for triggering and managing sync operations
  */
 object SyncTrigger {
-    
+
     private const val TAG = "SyncTrigger"
-    private const val CONNECTIVITY_WORK_NAME = "connectivity_monitor"
-    private const val SYNC_WORK_NAME = "data_sync"
-    
+    private const val CONNECTIVITY_CHECK_WORK_NAME = "connectivity_check"
+    private const val SYNC_WORK_NAME = "pending_sync"
+
+    // Work scheduled by older app versions: a 15-minute periodic health check and a sync
+    // slot that could get stuck retrying. Cancelled on startup so they don't linger.
+    private const val LEGACY_CONNECTIVITY_WORK_NAME = "connectivity_monitor"
+    private const val LEGACY_SYNC_WORK_NAME = "data_sync"
+
     /**
-     * Start periodic connectivity monitoring
+     * Ask for a background sync of pending local changes.
+     *
+     * WorkManager holds the request until an unmetered network (normally Wi-Fi) is available,
+     * even if the app is not running. KEEP collapses repeated requests into one queued sync,
+     * so this is cheap to call on every local change.
      */
-    fun startConnectivityMonitoring(context: Context) {
+    fun requestSync(context: Context) {
         val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .setRequiredNetworkType(NetworkType.UNMETERED)
             .build()
-        
-        val periodicWorkRequest = PeriodicWorkRequestBuilder<ConnectivityMonitorWorker>(
-            15, TimeUnit.MINUTES // Check every 15 minutes
-        )
+
+        val syncWorkRequest = OneTimeWorkRequestBuilder<SyncWorker>()
             .setConstraints(constraints)
-            .setBackoffCriteria(
-                BackoffPolicy.LINEAR,
-                WorkRequest.MIN_BACKOFF_MILLIS,
-                TimeUnit.MILLISECONDS
-            )
+            // Gives the immediate sync after adding an expense time to finish first
+            .setInitialDelay(1, TimeUnit.MINUTES)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES)
             .build()
-        
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-            CONNECTIVITY_WORK_NAME,
-            ExistingPeriodicWorkPolicy.KEEP, // Keep existing if already running
-            periodicWorkRequest
-        )
-        
-        Log.d(TAG, "Started connectivity monitoring")
-    }
-    
-    /**
-     * Stop connectivity monitoring
-     */
-    fun stopConnectivityMonitoring(context: Context) {
-        WorkManager.getInstance(context).cancelUniqueWork(CONNECTIVITY_WORK_NAME)
-        Log.d(TAG, "Stopped connectivity monitoring")
-    }
-    
-    /**
-     * Trigger a one-time sync operation
-     */
-    fun triggerSync(context: Context, expedited: Boolean = false) {
-        if (!ConnectivityState.canSync()) {
-            Log.d(TAG, "Cannot sync - conditions not met")
-            return
-        }
-        
-        val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
-            .build()
-        
-        val workRequestBuilder = OneTimeWorkRequestBuilder<SyncWorker>()
-            .setConstraints(constraints)
-            .setBackoffCriteria(
-                BackoffPolicy.EXPONENTIAL,
-                WorkRequest.MIN_BACKOFF_MILLIS,
-                TimeUnit.MILLISECONDS
-            )
-        
-        // If expedited, try to run immediately
-        if (expedited) {
-            workRequestBuilder.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-        }
-        
-        val syncWorkRequest = workRequestBuilder.build()
-        
+
         WorkManager.getInstance(context).enqueueUniqueWork(
             SYNC_WORK_NAME,
-            ExistingWorkPolicy.REPLACE, // Replace any existing sync work
+            ExistingWorkPolicy.KEEP,
             syncWorkRequest
         )
-        
-        Log.d(TAG, "Triggered sync operation (expedited: $expedited)")
+
+        Log.d(TAG, "Requested background sync")
     }
-    
+
     /**
-     * Trigger an immediate connectivity check
+     * Run a one-off server health check to refresh the connectivity indicator
      */
     fun checkConnectivityNow(context: Context) {
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
-        
+
         val immediateWorkRequest = OneTimeWorkRequestBuilder<ConnectivityMonitorWorker>()
             .setConstraints(constraints)
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .build()
-        
-        WorkManager.getInstance(context).enqueue(immediateWorkRequest)
+
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            CONNECTIVITY_CHECK_WORK_NAME,
+            ExistingWorkPolicy.KEEP,
+            immediateWorkRequest
+        )
         Log.d(TAG, "Triggered immediate connectivity check")
     }
-    
+
+    /**
+     * Cancel work scheduled by older app versions
+     */
+    fun cancelLegacyWork(context: Context) {
+        WorkManager.getInstance(context).cancelUniqueWork(LEGACY_CONNECTIVITY_WORK_NAME)
+        WorkManager.getInstance(context).cancelUniqueWork(LEGACY_SYNC_WORK_NAME)
+    }
+
     /**
      * Cancel all sync-related work
      */
     fun cancelAllSyncWork(context: Context) {
-        WorkManager.getInstance(context).cancelUniqueWork(CONNECTIVITY_WORK_NAME)
+        WorkManager.getInstance(context).cancelUniqueWork(CONNECTIVITY_CHECK_WORK_NAME)
         WorkManager.getInstance(context).cancelUniqueWork(SYNC_WORK_NAME)
         Log.d(TAG, "Cancelled all sync work")
     }
-    
+
     /**
      * Get the status of sync work
      */
-    fun getSyncWorkStatus(context: Context) = 
+    fun getSyncWorkStatus(context: Context) =
         WorkManager.getInstance(context).getWorkInfosForUniqueWorkLiveData(SYNC_WORK_NAME)
-    
+
     /**
-     * Get the status of connectivity monitoring work
+     * Get the status of the connectivity check work
      */
-    fun getConnectivityWorkStatus(context: Context) = 
-        WorkManager.getInstance(context).getWorkInfosForUniqueWorkLiveData(CONNECTIVITY_WORK_NAME)
+    fun getConnectivityWorkStatus(context: Context) =
+        WorkManager.getInstance(context).getWorkInfosForUniqueWorkLiveData(CONNECTIVITY_CHECK_WORK_NAME)
 }

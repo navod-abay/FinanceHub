@@ -36,4 +36,18 @@ interface SyncGroupDao {
 
     @Delete
     suspend fun delete(syncGroup: SyncGroup)
+
+    /**
+     * True if any synced entity still has local changes waiting to be pushed.
+     */
+    @Query("""
+        SELECT EXISTS(SELECT 1 FROM expenses WHERE pendingSync = 1)
+            OR EXISTS(SELECT 1 FROM tags WHERE pendingSync = 1)
+            OR EXISTS(SELECT 1 FROM targets WHERE pendingSync = 1)
+            OR EXISTS(SELECT 1 FROM expense_tags WHERE pendingSync = 1)
+            OR EXISTS(SELECT 1 FROM graph_edges WHERE pendingSync = 1)
+            OR EXISTS(SELECT 1 FROM wishlist WHERE pendingSync = 1)
+            OR EXISTS(SELECT 1 FROM wishlist_tags WHERE pendingSync = 1)
+    """)
+    suspend fun hasAnyPendingSync(): Boolean
 }

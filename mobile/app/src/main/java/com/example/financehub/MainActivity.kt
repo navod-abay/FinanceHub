@@ -67,11 +67,14 @@ class MainActivity : ComponentActivity() {
         // Load last sync timestamp from preferences
         ConnectivityState.loadLastSyncTimestamp(this)
         
-        // Start connectivity monitoring
-        SyncTrigger.startConnectivityMonitoring(this)
-        
-        // Trigger an immediate connectivity check
+        SyncTrigger.cancelLegacyWork(this)
+
+        // Refresh the connectivity indicator
         SyncTrigger.checkConnectivityNow(this)
+
+        // Push anything left pending from earlier; the worker exits without a network call
+        // if nothing is pending
+        SyncTrigger.requestSync(this)
         
         Log.d("MainActivity", "Sync system initialized")
     }
