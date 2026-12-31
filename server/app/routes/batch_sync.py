@@ -76,6 +76,7 @@ async def get_updated_data(
         
         # Query targets
         targets = db.query(Target).filter(
+            Target.deleted_at.is_(None),
             Target.updated_at > since_datetime
         ).all()
         
@@ -128,6 +129,7 @@ async def get_updated_data(
         
         # Query wishlist
         wishlist_items = db.query(WishlistItem).filter(
+            WishlistItem.deleted_at.is_(None),
             WishlistItem.updated_at > since_datetime
         ).all()
         

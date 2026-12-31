@@ -119,9 +119,6 @@ class SyncManager constructor(
                 }
             }
 
-            // Step 3: Clean up old sync data (3-month retention)
-            cleanupOldData()
-
             _syncState.value = SyncState.IDLE
             Log.d(TAG, "Full sync completed successfully")
             return SyncResult.success("Sync completed successfully")
@@ -277,7 +274,8 @@ class SyncManager constructor(
                         }
                     }
                     "wishlist_tag" -> {
-                        val wishlistTag = database.wishlistTagsDao().getWishlistTagBySyncId(entityRef.localId.toString())
+                        val (wishlistId, tagId) = unpackWishlistTagId(entityRef.localId)
+                        val wishlistTag = database.wishlistTagsDao().getWishlistTag(wishlistId, tagId)
                         if (wishlistTag != null) {
                             buildWishlistTagOperation(wishlistTag, entityRef.operation)?.let { wishlistTags.add(it) }
                         }
@@ -486,19 +484,23 @@ class SyncManager constructor(
     private suspend fun buildWishlistTagOperation(wishlistTag: WishlistTagsCrossRef, operation: String): WishlistTagOperation? {
         val actualOperation = if (wishlistTag.serverId == null && operation == "UPDATE") "CREATE" else operation
         if (wishlistTag.serverId == null && actualOperation == "DELETE") return null
+        // Server resolves this through its mappings: a local id for a wishlist created in the
+        // same group, otherwise the server id
+        val wishlistServerId = database.wishlistDao().getWishlistById(wishlistTag.wishlistId)?.serverId
+            ?: wishlistTag.wishlistId.toString()
         return when (actualOperation) {
             "CREATE" -> {
                 val tagServerId = database.tagsDao().getTagById(wishlistTag.tagID)?.serverId
                     ?: wishlistTag.tagID.toString()
-                
+
                 CreateWishlistTagOperation(
-                    wishlistId = wishlistTag.wishlistId.hashCode(),
+                    wishlistId = wishlistServerId,
                     tagId = tagServerId,
                     clientId = wishlistTag.id
                 )
             }
             "DELETE" -> DeleteWishlistTagOperation(
-                wishlistId = wishlistTag.wishlistId.hashCode(),
+                wishlistId = wishlistServerId,
                 tagId = wishlistTag.tagID.toString(),
                 serverId = wishlistTag.serverId!!
             )
@@ -560,72 +562,8 @@ class SyncManager constructor(
 
     private suspend fun clearPendingSyncForGroup(groupId: Long) {
         val entities = database.syncGroupEntityDao().getEntitiesForGroup(groupId)
-        for ( entity in entities) {
-            when (entity.entityType) {
-                "expense" -> {
-                    database.expenseDao().updateSyncMetadata(
-                        expenseId = entity.localId.toInt(),
-                        serverId = null,
-                        lastSyncedAt = System.currentTimeMillis(),
-                        pendingSync = false,
-                        syncOperation = null
-                    )
-                }
-                "tag" -> {
-                    database.tagsDao().updateSyncMetadata(
-                        tagId = entity.localId.toInt(),
-                        serverId = null,
-                        lastSyncedAt = System.currentTimeMillis(),
-                        pendingSync = false,
-                        syncOperation = null
-                    )
-                }
-                "target" -> {
-                    database.targetDao().updateSyncMetadata(
-                        id = entity.localId.toInt(),
-                        serverId = null,
-                        lastSyncedAt = System.currentTimeMillis(),
-                        syncOperation = null,
-                        pendingSync = false
-                    )
-                }
-                "expense_tag" -> {
-                    database.expenseTagsCrossRefDao().updateSyncMetadata(
-                        id = entity.localId,
-                        serverId = null,
-                        lastSyncedAt = System.currentTimeMillis(),
-                        syncOperation = null,
-                        pendingSync = false
-                    )
-                }
-                "graph_edge" -> {
-                    database.graphEdgeDAO().updateSyncMetadata(
-                        id = entity.localId,
-                        serverId = null,
-                        lastSyncedAt = System.currentTimeMillis(),
-                        syncOperation = null,
-                        pendingSync = false
-                    )
-                }
-                "wishlist" -> {
-                    database.wishlistDao().updateSyncMetadata(
-                        id = entity.localId.toInt(),
-                        serverId = null,
-                        lastSyncedAt = System.currentTimeMillis(),
-                        syncOperation = null,
-                        pendingSync = false
-                    )
-                }
-                "wishlist_tag" -> {
-                    database.wishlistDao().updateSyncMetadata(
-                        id = entity.localId.toInt(),
-                        serverId = null,
-                        lastSyncedAt = System.currentTimeMillis(),
-                        syncOperation = null,
-                        pendingSync = false
-                    )
-                }
-            }
+        for (entity in entities) {
+            markEntitySynced(entity, serverId = null)
         }
     }
 
@@ -634,70 +572,136 @@ class SyncManager constructor(
      */
     private suspend fun updateSyncDataForGroup(groupId: Long, mapping: List<EntityMappingResponse>) {
         val entities = database.syncGroupEntityDao().getEntitiesForGroup(groupId)
-        val serverIdMap = validateSyncGroup(entities, mapping)
-        for ((serverId, entity) in serverIdMap) {
-            when (entity.entityType) {
-                "expense" -> {
-                    database.expenseDao().updateSyncMetadata(
-                        expenseId = entity.localId.toInt(),
-                        serverId = serverId,
-                        lastSyncedAt = System.currentTimeMillis(),
+
+        // wishlist_tag mappings carry the row's UUID as clientId rather than the group entity's
+        // packed localId, so they are applied by UUID instead of going through validateSyncGroup
+        val (wishlistTagMappings, otherMappings) = mapping.partition { it.entityType == "wishlist_tag" }
+        for (wishlistTagMapping in wishlistTagMappings) {
+            database.wishlistTagsDao().updateSyncMetadata(
+                id = wishlistTagMapping.clientId,
+                serverId = wishlistTagMapping.serverId,
+                lastSyncedAt = System.currentTimeMillis(),
+                pendingSync = false,
+                syncOperation = null
+            )
+        }
+
+        // The server only returns mappings for creates, but the group was applied as a whole,
+        // so every entity in it is synced, not just the mapped ones
+        val serverIds = validateSyncGroup(entities, otherMappings)
+            .associate { (serverId, entity) -> entity.id to serverId }
+        for (entity in entities) {
+            markEntitySynced(entity, serverIds[entity.id])
+        }
+    }
+
+    /**
+     * Clear the pending state of one group entity that the server has applied, or that never
+     * needed to reach it. Rows whose DELETE is done are removed locally. [serverId] comes from
+     * the server's mapping for creates; otherwise the row keeps the server id it already has.
+     */
+    private suspend fun markEntitySynced(entity: SyncGroupEntity, serverId: String?) {
+        val now = System.currentTimeMillis()
+        val isDelete = entity.operation == "DELETE"
+        when (entity.entityType) {
+            "expense" -> {
+                val expenseDao = database.expenseDao()
+                val expense = expenseDao.getExpenseById(entity.localId.toInt()) ?: return
+                if (isDelete) {
+                    expenseDao.deleteExpenseById(expense.expenseID)
+                } else {
+                    expenseDao.updateSyncMetadata(
+                        expenseId = expense.expenseID,
+                        serverId = serverId ?: expense.serverId,
+                        lastSyncedAt = now,
                         pendingSync = false,
                         syncOperation = null
                     )
                 }
-                "tag" -> {
-                    database.tagsDao().updateSyncMetadata(
-                        tagId = entity.localId.toInt(),
-                        serverId = serverId,
-                        lastSyncedAt = System.currentTimeMillis(),
+            }
+            "tag" -> {
+                // Tags are never deleted locally, so there is no DELETE case
+                val tag = database.tagsDao().getTagById(entity.localId.toInt()) ?: return
+                database.tagsDao().updateSyncMetadata(
+                    tagId = tag.tagID,
+                    serverId = serverId ?: tag.serverId,
+                    lastSyncedAt = now,
+                    pendingSync = false,
+                    syncOperation = null
+                )
+            }
+            "target" -> {
+                val targetDao = database.targetDao()
+                val target = targetDao.getTargetById(entity.localId) ?: return
+                if (isDelete) {
+                    targetDao.deleteTarget(target.month, target.year, target.tagID)
+                } else {
+                    targetDao.updateSyncMetadata(
+                        month = target.month,
+                        year = target.year,
+                        tagId = target.tagID,
+                        serverId = serverId ?: target.serverId,
+                        lastSyncedAt = now,
                         pendingSync = false,
                         syncOperation = null
                     )
                 }
-                "target" -> {
-                    database.targetDao().updateSyncMetadata(
-                        id = entity.localId.toInt(),
-                        serverId = serverId,
-                        lastSyncedAt = System.currentTimeMillis(),
+            }
+            "expense_tag" -> {
+                val expenseTagsDao = database.expenseTagsCrossRefDao()
+                val expenseTag = expenseTagsDao.getExpenseTagById(entity.localId) ?: return
+                if (isDelete) {
+                    expenseTagsDao.deleteExpenseTagsCrossRef(expenseTag)
+                } else {
+                    expenseTagsDao.updateSyncMetadata(
+                        id = expenseTag.id,
+                        serverId = serverId ?: expenseTag.serverId,
+                        lastSyncedAt = now,
                         syncOperation = null,
                         pendingSync = false
                     )
                 }
-                "expense_tag" -> {
-                    database.expenseTagsCrossRefDao().updateSyncMetadata(
-                        id = entity.localId,
-                        serverId = serverId,
-                        lastSyncedAt = System.currentTimeMillis(),
+            }
+            "graph_edge" -> {
+                // Graph edges are never deleted locally, so there is no DELETE case
+                val graphEdge = database.graphEdgeDAO().getGraphEdgeById(entity.localId) ?: return
+                database.graphEdgeDAO().updateSyncMetadata(
+                    id = graphEdge.id,
+                    serverId = serverId ?: graphEdge.serverId,
+                    lastSyncedAt = now,
+                    syncOperation = null,
+                    pendingSync = false
+                )
+            }
+            "wishlist" -> {
+                val wishlistDao = database.wishlistDao()
+                val wishlistItem = wishlistDao.getWishlistById(entity.localId.toInt()) ?: return
+                if (isDelete) {
+                    wishlistDao.deleteWishlist(wishlistItem)
+                } else {
+                    wishlistDao.updateSyncMetadata(
+                        id = wishlistItem.id,
+                        serverId = serverId ?: wishlistItem.serverId,
+                        lastSyncedAt = now,
                         syncOperation = null,
                         pendingSync = false
                     )
                 }
-                "graph_edge" -> {
-                    database.graphEdgeDAO().updateSyncMetadata(
-                        id = entity.localId,
-                        serverId = serverId,
-                        lastSyncedAt = System.currentTimeMillis(),
-                        syncOperation = null,
-                        pendingSync = false
-                    )
-                }
-                "wishlist" -> {
-                    database.wishlistDao().updateSyncMetadata(
-                        id = entity.localId.toInt(),
-                        serverId = serverId,
-                        lastSyncedAt = System.currentTimeMillis(),
-                        syncOperation = null,
-                        pendingSync = false
-                    )
-                }
-                "wishlist_tag" -> {
-                    database.wishlistDao().updateSyncMetadata(
-                        id = entity.localId.toInt(),
-                        serverId = serverId,
-                        lastSyncedAt = System.currentTimeMillis(),
-                        syncOperation = null,
-                        pendingSync = false
+            }
+            "wishlist_tag" -> {
+                val (wishlistId, tagId) = unpackWishlistTagId(entity.localId)
+                val wishlistTagsDao = database.wishlistTagsDao()
+                val wishlistTag = wishlistTagsDao.getWishlistTag(wishlistId, tagId) ?: return
+                if (isDelete) {
+                    wishlistTagsDao.deleteWishlistTagByIds(wishlistId, tagId)
+                } else {
+                    // A create's server id was already stored by UUID in updateSyncDataForGroup
+                    wishlistTagsDao.updateSyncMetadata(
+                        id = wishlistTag.id,
+                        serverId = wishlistTag.serverId,
+                        lastSyncedAt = now,
+                        pendingSync = false,
+                        syncOperation = null
                     )
                 }
             }
@@ -1116,19 +1120,6 @@ class SyncManager constructor(
         }
     }
 
-    /**
-     * Clean up data older than 3 months
-     */
-    private suspend fun cleanupOldData() {
-        val threeMonthsAgo = System.currentTimeMillis() - (90 * 24 * 60 * 60 * 1000L) // 90 days
-        
-        database.expenseDao().deleteOldExpenses(threeMonthsAgo)
-        database.tagsDao().deleteOldTags(threeMonthsAgo)
-        database.targetDao().deleteOldTargets(threeMonthsAgo)
-        database.expenseTagsCrossRefDao().deleteOldExpenseTags(threeMonthsAgo)
-        database.graphEdgeDAO().deleteOldGraphEdges(threeMonthsAgo)
-        database.wishlistDao().deleteOldWishlist(threeMonthsAgo)
-    }
 
     /**
      * Get the timestamp of the last successful sync
@@ -1182,6 +1173,15 @@ class SyncManager constructor(
                  }
             }
         }
+        requestBackgroundSync()
+    }
+
+    /**
+     * Queue a background sync for pending local changes. Call after any local change that
+     * doesn't go through [markForSync].
+     */
+    fun requestBackgroundSync() {
+        SyncTrigger.requestSync(context)
     }
 }
 

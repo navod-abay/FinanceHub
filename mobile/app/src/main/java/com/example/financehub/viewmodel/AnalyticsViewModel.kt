@@ -12,6 +12,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import com.example.financehub.data.repository.TimeSeriesPoint
+import com.example.financehub.data.repository.TagTimeSeries
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlin.time.Duration.Companion.milliseconds
@@ -21,7 +22,15 @@ import kotlin.time.Duration.Companion.milliseconds
  */
 
 
-data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+/**
+ * One line on the expense time chart.
+ * @param colorIndex position in the shared chart palette
+ */
+data class ChartSeries(
+    val label: String,
+    val points: List<TimeSeriesPoint>,
+    val colorIndex: Int
+)
 
 
 class AnalyticsViewModel(
@@ -40,7 +49,7 @@ class AnalyticsViewModel(
     val selectedTags: StateFlow<List<String>> = _selectedTags
 
     private val _selectedTimePeriod = MutableStateFlow<TimeAggregation>(
-        TimeAggregation.CALENDAR_MONTH
+        TimeAggregation.DAILY
     )
     val selectedTimePeriod: StateFlow<TimeAggregation> = _selectedTimePeriod
 
@@ -109,28 +118,112 @@ class AnalyticsViewModel(
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading
 
-    // Time series data
-    val timeSeriesData: StateFlow<List<TimeSeriesPoint>> = combine(
-        startDate,
-        endDate,
-        selectedTags,
-        selectedTimePeriod
-    ) { start, end, tags, aggregation ->
-        Quadruple(start, end, tags, aggregation)
-    }.flatMapLatest { (start, end, tags, aggregation) ->
-        repository.getExpensesOverTime(start, end, tags)
-            .map { timeSeriesData ->
-                repository.aggregateTimeSeriesData(
-                    timeSeriesData,
-                    aggregation
-                )
-            }
-    }.stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
-        emptyList()
-    )
 
+    // ---- Expense time chart state ----
+
+    /** null = follow the automatic default (Total + top tags + Other) */
+    private val _chartSeriesSelection = MutableStateFlow<Set<String>?>(null)
+    val chartSeriesSelection: StateFlow<Set<String>?> = _chartSeriesSelection
+
+    private val _isCumulative = MutableStateFlow(false)
+    val isCumulative: StateFlow<Boolean> = _isCumulative
+
+    /**
+     * Raw chart input: the overall total series plus one series per tag, both restricted to the
+     * expenses the date/tag filters select. Kept un-aggregated so the aggregation dropdown can
+     * re-bucket without re-querying.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val chartSource: StateFlow<Pair<List<TimeSeriesPoint>, List<TagTimeSeries>>> =
+        combine(startDate, endDate, selectedTags) { start, end, tags ->
+            Triple(start, end, tags)
+        }.flatMapLatest { (start, end, tags) ->
+            combine(
+                repository.getExpensesOverTime(start, end, tags),
+                repository.getExpensesByTagOverTime(start, end, tags)
+            ) { total, byTag -> total to byTag }
+        }.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            emptyList<TimeSeriesPoint>() to emptyList()
+        )
+
+    /** Everything the user may plot: Total first, then tags by how often they occur, then Other. */
+    val availableChartSeries: StateFlow<List<String>> = chartSource
+        .map { (_, byTag) ->
+            val tags = byTag.sortedByDescending { it.expenseCount }.map { it.label }
+            buildList {
+                add(TOTAL_SERIES)
+                addAll(tags)
+                if (tags.isNotEmpty()) add(OTHER_SERIES)
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), listOf(TOTAL_SERIES))
+
+    /** The render model for [com.example.financehub.ui.ExpenseTimeChart]. */
+    val chartSeries: StateFlow<List<ChartSeries>> = combine(
+        chartSource,
+        selectedTimePeriod,
+        _chartSeriesSelection,
+        _isCumulative
+    ) { (total, byTag), aggregation, selection, cumulative ->
+        buildChartSeries(total, byTag, aggregation, selection, cumulative)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private fun buildChartSeries(
+        total: List<TimeSeriesPoint>,
+        byTag: List<TagTimeSeries>,
+        aggregation: TimeAggregation,
+        selection: Set<String>?,
+        cumulative: Boolean
+    ): List<ChartSeries> {
+        if (total.isEmpty() && byTag.isEmpty()) return emptyList()
+
+        val orderedTags = byTag.sortedByDescending { it.expenseCount }
+        val available = buildList {
+            add(TOTAL_SERIES)
+            addAll(orderedTags.map { it.label })
+            if (orderedTags.isNotEmpty()) add(OTHER_SERIES)
+        }
+        // An explicit empty selection means the user hid every line - respect it rather than
+        // springing the whole default set back. "Reset" is how the default comes back.
+        val selected = selection ?: defaultSeriesSelection(available)
+        if (selected.isEmpty()) return emptyList()
+
+        val raw = mutableListOf<Pair<String, List<TimeSeriesPoint>>>()
+        if (selected.contains(TOTAL_SERIES)) raw.add(TOTAL_SERIES to total)
+        orderedTags.filter { selected.contains(it.label) }.forEach { raw.add(it.label to it.points) }
+
+        if (selected.contains(OTHER_SERIES)) {
+            val rolledUp = orderedTags.filterNot { selected.contains(it.label) }
+            if (rolledUp.isNotEmpty()) {
+                val merged = mutableMapOf<LocalDate, Int>()
+                rolledUp.forEach { series ->
+                    series.points.forEach { point ->
+                        merged[point.date] = (merged[point.date] ?: 0) + point.amount
+                    }
+                }
+                raw.add(OTHER_SERIES to merged.map { (date, amount) -> TimeSeriesPoint(date, amount) })
+            }
+        }
+
+        // Bucket every series the same way, then put them on a shared x axis so the lines line up
+        val aggregated = raw.map { (label, points) ->
+            label to repository.aggregateTimeSeriesData(points, aggregation)
+        }
+        val axis = aggregated.flatMap { (_, points) -> points.map { it.date } }.distinct().sorted()
+        if (axis.isEmpty()) return emptyList()
+
+        return aggregated.mapIndexed { index, (label, points) ->
+            val byDate = points.associateBy { it.date }
+            val normalized = axis.map { date -> TimeSeriesPoint(date, byDate[date]?.amount ?: 0) }
+            ChartSeries(
+                label = label,
+                points = if (cumulative) repository.accumulate(normalized) else normalized,
+                colorIndex = index
+            )
+        }
+    }
 
     init {
         // Set default to current month
@@ -225,5 +318,43 @@ class AnalyticsViewModel(
 
     fun setSelectedTimePeriod(timePeriod: TimeAggregation) {
         _selectedTimePeriod.value = timePeriod
+    }
+
+    fun setChartSeriesSelection(labels: Set<String>) {
+        _chartSeriesSelection.value = labels
+    }
+
+    fun toggleChartSeries(label: String) {
+        val current = _chartSeriesSelection.value ?: defaultSeriesSelection(availableChartSeries.value)
+        _chartSeriesSelection.value = if (current.contains(label)) current - label else current + label
+    }
+
+    fun resetChartSeriesSelection() {
+        _chartSeriesSelection.value = null
+    }
+
+    fun setCumulative(cumulative: Boolean) {
+        _isCumulative.value = cumulative
+    }
+
+    companion object {
+        const val TOTAL_SERIES = "Total"
+        const val OTHER_SERIES = "Other"
+
+        /** Total + the 7 most commonly occurring tags + Other = 9 series. */
+        private const val MAX_TAG_SERIES = 7
+
+        /**
+         * @param available series labels, already ordered: Total first, then tags by occurrence desc, then Other
+         */
+        fun defaultSeriesSelection(available: List<String>): Set<String> {
+            val tags = available.filter { it != TOTAL_SERIES && it != OTHER_SERIES }
+            val top = tags.take(MAX_TAG_SERIES)
+            val selection = mutableSetOf(TOTAL_SERIES)
+            selection.addAll(top)
+            // Only offer Other when there are tags it would actually roll up
+            if (tags.size > top.size) selection.add(OTHER_SERIES)
+            return selection
+        }
     }
 }

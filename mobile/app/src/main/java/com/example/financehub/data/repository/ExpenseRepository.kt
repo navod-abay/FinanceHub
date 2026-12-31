@@ -48,6 +48,16 @@ data class TimeSeriesPoint(
     val amount: Int
 )
 
+/**
+ * A per-tag spending series over the analysed period.
+ * @param expenseCount how many expenses carry this tag - drives the "most commonly occurring" ranking
+ */
+data class TagTimeSeries(
+    val label: String,
+    val points: List<TimeSeriesPoint>,
+    val expenseCount: Int
+)
+
 data class HomeScreenAnalytics (
     val allExpensesCurrentMonthTotal: Int,
     val allExpensesCurrentMonthAverage: Float,
@@ -95,12 +105,7 @@ class ExpenseRepository(
     ) { currentAnalytics, operationalExpenseCurrentMonth, totalExpenseCurrentMonth ->
 
         if (currentAnalytics.numMonths == 0) {
-            val currentRecordedMonths =  expenseDao.getMonthCount()
-            if ( currentRecordedMonths > 0) {
-                val currentAverage = expenseDao.getTotalMonthlyAverage()
-                val dailyOEAverage = expenseDao.getOperationalExpensesForTheMonth(currentMonth, currentYear).first() / 30.0f
-                datastore.updateAnalyticData(currentAverage, currentRecordedMonths, dailyOEAverage)
-            }
+            rollUpMonthlyAverages()
         }
         val totalExpenses = totalExpenseCurrentMonth?:0
         HomeScreenAnalytics(
@@ -114,6 +119,24 @@ class ExpenseRepository(
             operationalExpensesAllMonthAverage = currentAnalytics.operationalExpenseMonthlyAvgAllTime,
             operationalExpensesAverageIncrement = (operationalExpenseCurrentMonth - currentAnalytics.operationalExpenseMonthlyAvgAllTime) / currentAnalytics.operationalExpenseMonthlyAvgAllTime
         )
+    }
+
+    suspend fun rollUpMonthlyAverages() {
+        val now = Calendar.getInstance()
+        val lastFinishedMonth = now.get(Calendar.YEAR) * 12 + now.get(Calendar.MONTH) - 1
+
+        val firstMonth = datastore.getLastRolledMonth()?.plus(1)
+            ?: expenseDao.getEarliestMonthIndex()
+            ?: return
+
+        for (monthIndex in firstMonth..lastFinishedMonth) {
+            val year = monthIndex / 12
+            val month = monthIndex % 12 + 1
+            val monthTotal = expenseDao.getTotalAmountForMonth(year, month).first()
+                ?: continue
+            val operationalTotal = expenseDao.getOperationalExpensesForTheMonth(month, year).first()
+            datastore.addMonthToAverages(monthIndex, monthTotal, operationalTotal)
+        }
     }
 
     init {
@@ -472,6 +495,70 @@ class ExpenseRepository(
             dateMap.map { (date, amount) ->
                 TimeSeriesPoint(date, amount)
             }
+        }
+    }
+
+    /**
+     * Get a spending time series per tag for the filtered period.
+     *
+     * Note: an expense carrying N tags contributes its full amount to each of the N series
+     * (the same convention as [getExpensesByTag]), so the tag series do not sum to the overall total.
+     *
+     * @param startDate The start date for filtering
+     * @param endDate The end date for filtering
+     * @param tagNames Optional list of tags to filter the analysed expenses by
+     * @return Flow of one series per tag, plus an "Untagged" series when applicable
+     */
+    fun getExpensesByTagOverTime(
+        startDate: LocalDate,
+        endDate: LocalDate,
+        tagNames: List<String> = emptyList()
+    ): Flow<List<TagTimeSeries>> {
+        return getFilteredExpenses(startDate, endDate, tagNames).map { expenses ->
+            // tag -> (date -> amount)
+            val tagDateMap = mutableMapOf<String, MutableMap<LocalDate, Int>>()
+            val tagCounts = mutableMapOf<String, Int>()
+
+            expenses.forEach { expenseWithTags ->
+                val expense = expenseWithTags.expense
+                val date = LocalDate.of(expense.year, expense.month, expense.date)
+                val amount = expense.amount
+
+                val labels = if (expenseWithTags.tags.isEmpty()) {
+                    listOf("Untagged")
+                } else {
+                    expenseWithTags.tags.map { it.tag }
+                }
+
+                labels.forEach { label ->
+                    val dateMap = tagDateMap.getOrPut(label) { mutableMapOf() }
+                    dateMap[date] = (dateMap[date] ?: 0) + amount
+                    tagCounts[label] = (tagCounts[label] ?: 0) + 1
+                }
+            }
+
+            tagDateMap.map { (label, dateMap) ->
+                TagTimeSeries(
+                    label = label,
+                    points = dateMap.map { (date, amount) -> TimeSeriesPoint(date, amount) }
+                        .sortedBy { it.date },
+                    expenseCount = tagCounts[label] ?: 0
+                )
+            }
+        }
+    }
+
+    /**
+     * Convert a series into a running total, so each point carries the sum of itself
+     * and everything before it.
+     * @param points Time series points (sorted by date internally)
+     * @return Accumulated time series points
+     */
+    fun accumulate(points: List<TimeSeriesPoint>): List<TimeSeriesPoint> {
+        var runningTotal = 0
+        return points.sortedBy { it.date }.map { point ->
+            runningTotal += point.amount
+            TimeSeriesPoint(point.date, runningTotal)
         }
     }
 

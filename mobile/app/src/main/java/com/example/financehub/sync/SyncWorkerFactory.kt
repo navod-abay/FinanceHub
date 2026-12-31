@@ -21,7 +21,7 @@ class SyncWorkerFactory(
             val database = AppDatabase.getDatabase(appContext)
             val apiService = ApiServiceFactory.apiService
             val syncManager = SyncManager(database, apiService, context)
-            SyncWorker(appContext, workerParameters, syncManager)
+            SyncWorker(appContext, workerParameters, syncManager, database.syncGroupDao())
         } else {
             null
         }

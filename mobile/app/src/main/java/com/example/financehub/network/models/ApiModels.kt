@@ -158,14 +158,14 @@ data class DeleteGraphEdgeOperation(
 
 @Serializable
 sealed interface WishlistTagOperation : SyncOperation {
-    val wishlistId: Int
+    val wishlistId: String
     val tagId: String
 }
 
 @Serializable
 @SerialName("create_wishlist_tag")
 data class CreateWishlistTagOperation(
-    override val wishlistId: Int,
+    override val wishlistId: String,
     override val tagId: String,
     val clientId: String
 ) : WishlistTagOperation
@@ -173,7 +173,7 @@ data class CreateWishlistTagOperation(
 @Serializable
 @SerialName("delete_wishlist_tag")
 data class DeleteWishlistTagOperation(
-    override val wishlistId: Int,
+    override val wishlistId: String,
     override val tagId: String,
     val serverId: String? = null
 ) : WishlistTagOperation

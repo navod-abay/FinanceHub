@@ -53,8 +53,8 @@ class ExpenseViewModel(private val repository: ExpenseRepository) : ViewModel() 
     val operationResult: StateFlow<String?> = _operationResult
 
     fun onNewTagTextAddition() {
-        if (_newTagText.value.isNotBlank()) {
-            newTags.add(_newTagText.value) // Mutates the state directly in the VM
+        if (_newTagText.value.trim().isNotBlank()) {
+            newTags.add(_newTagText.value.trim()) // Mutates the state directly in the VM
             _newTagText.value = ""        // Clears out the input text field
         }
     }

@@ -1,7 +1,5 @@
 package com.example.financehub.ui
 
-import ExpenseTimeChart
-import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -28,19 +26,7 @@ import com.example.financehub.viewmodel.AnalyticsViewModel
 import kotlin.collections.component1
 import kotlin.collections.component2
 import com.example.financehub.R
-import com.example.financehub.data.repository.TimeAggregation
 
-
-enum class AnalysisType(
-    @StringRes val title: Int
-) {
-    INTRA_TIME_PERIOD(
-        title = R.string.intra_time_period
-    ),
-    INTER_TIME_PERIOD(
-        title = R.string.inter_time_period
-    )
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -49,79 +35,42 @@ fun ExpenseAnalyticsScreen(
     viewModel: AnalyticsViewModel
 ) {
 
-    var topMenuExpanded by remember { mutableStateOf(false) }
-    var analysisType by remember { mutableStateOf(AnalysisType.INTRA_TIME_PERIOD) }
-
-    // Intra Analysis ViewModel States
     val selectedTags by viewModel.selectedTags.collectAsState()
     val currentDateRangePreset by viewModel.currentDateRangePreset.collectAsState()
+    val availableChartSeries by viewModel.availableChartSeries.collectAsState()
+    val chartSeriesSelection by viewModel.chartSeriesSelection.collectAsState()
+    // null means "no explicit choice yet", so fall back to the automatic default for display
+    val effectiveChartSeries = chartSeriesSelection
+        ?: AnalyticsViewModel.defaultSeriesSelection(availableChartSeries)
 
-    // Intra Analysis UI States
     var showDateFilterDialog by remember { mutableStateOf(false) }
     var showTagFilterDialog by remember { mutableStateOf(false) }
-
-
-    // Inter Analysis UI States
-    var showTimePeriodDialog by remember { mutableStateOf(false) }
+    var showChartSeriesDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(analysisType.title)) },
+                title = { Text(stringResource(R.string.analysis)) },
                 actions = {
-                    IconButton(onClick = { topMenuExpanded = true }) {
-                        Icon(Icons.Default.ArrowDropDown, contentDescription = "More")
-                    }
-                    DropdownMenu(
-                        expanded = topMenuExpanded,
-                        onDismissRequest = { topMenuExpanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Inter Time Period Analysis") },
-                            onClick = { analysisType = AnalysisType.INTER_TIME_PERIOD }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Intra Time Period Analysis") },
-                            onClick = { analysisType = AnalysisType.INTRA_TIME_PERIOD }
-                        )
-                    }
                     IconButton(onClick = { showDateFilterDialog = true }) {
                         Icon(Icons.Default.DateRange, contentDescription = "Date Filter")
                     }
-                    when (analysisType) {
-                        AnalysisType.INTRA_TIME_PERIOD -> {
-                            // Filter icon for date filter
-
-                            // Tags filter icon
-                            IconButton(onClick = { showTagFilterDialog = true }) {
-                                Icon(Icons.Default.Label, contentDescription = "Tag Filter")
-                            }
-                        }
-
-                        AnalysisType.INTER_TIME_PERIOD -> {
-                            IconButton(onClick = { showTimePeriodDialog = true }) {
-                                Icon(
-                                    Icons.Default.CalendarViewMonth,
-                                    contentDescription = "Time Period Filter"
-                                )
-                            }
-                        }
+                    IconButton(onClick = { showTagFilterDialog = true }) {
+                        Icon(Icons.Default.Label, contentDescription = "Tag Filter")
                     }
                 }
             )
         },
         bottomBar = { NavBar(navController) }
     ) { padding ->
-        when (analysisType) {
-            AnalysisType.INTRA_TIME_PERIOD -> {
-                IntraAnalysisScreen(selectedTags, padding, viewModel)
-            }
-
-            AnalysisType.INTER_TIME_PERIOD -> {
-                InterAnalysisScreen(viewModel, padding)
-            }
-        }
-
+        AnalysisContent(
+            selectedTags = selectedTags,
+            padding = padding,
+            viewModel = viewModel,
+            availableChartSeries = availableChartSeries,
+            selectedChartSeries = effectiveChartSeries,
+            onSelectSeries = { showChartSeriesDialog = true }
+        )
     }
 
     // Date Filter Dialog
@@ -151,73 +100,35 @@ fun ExpenseAnalyticsScreen(
             viewModel = viewModel
         )
     }
-}
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun InterAnalysisScreen(viewModel: AnalyticsViewModel, padding: PaddingValues) {
-    var timeWindowExpanded by remember { mutableStateOf(false) }
-    val selectedTimeWindow by viewModel.selectedTimePeriod.collectAsState()
-    val timeSeriesData by viewModel.timeSeriesData.collectAsState()
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(padding)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        InterAnalysisSummaryCard(
-            totalBuckets = timeSeriesData.size,
-            numberOfExpenses = timeSeriesData.sumOf { it.amount }
-        )
-        ExposedDropdownMenuBox(
-            expanded = timeWindowExpanded,
-            onExpandedChange = { timeWindowExpanded = !timeWindowExpanded }
-        ) {
-            OutlinedTextField(
-                value = selectedTimeWindow.displayName,
-                onValueChange = {},
-                readOnly = true,
-                label = { Text("Category") },
-                trailingIcon = {
-                    ExposedDropdownMenuDefaults.TrailingIcon(expanded = timeWindowExpanded)
-                },
-                modifier = Modifier.menuAnchor()
-            )
-
-            ExposedDropdownMenu(
-                expanded = timeWindowExpanded,
-                onDismissRequest = { timeWindowExpanded = false }
-            ) {
-                TimeAggregation.entries.forEach { option ->
-                    DropdownMenuItem(
-                        text = { Text(option.name) },
-                        onClick = {
-                            viewModel.setSelectedTimePeriod(option)
-                            timeWindowExpanded = false
-                        }
-                    )
-                }
-            }
-        }
-
-        ExpenseTimeChart(
-            timeData = timeSeriesData,
-            modifier = Modifier.padding(vertical = 8.dp)
+    // Chart Series Dialog - picks which lines the time chart draws
+    if (showChartSeriesDialog) {
+        ChartSeriesDialog(
+            availableSeries = availableChartSeries,
+            selectedSeries = effectiveChartSeries,
+            onToggle = { viewModel.toggleChartSeries(it) },
+            onReset = { viewModel.resetChartSeriesSelection() },
+            onDismiss = { showChartSeriesDialog = false }
         )
     }
 }
 
 @Composable
-fun IntraAnalysisScreen(
+fun AnalysisContent(
     selectedTags: List<String>,
     padding: PaddingValues,
-    viewModel: AnalyticsViewModel
+    viewModel: AnalyticsViewModel,
+    availableChartSeries: List<String>,
+    selectedChartSeries: Set<String>,
+    onSelectSeries: () -> Unit
 ) {
     val expenseAnalytics by viewModel.expensesAnalytics.collectAsState()
     val expensesByTag by viewModel.expensesByTag.collectAsState()
     val dateRangeDisplay by viewModel.dateRangeDisplay.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
+    val chartSeries by viewModel.chartSeries.collectAsState()
+    val aggregation by viewModel.selectedTimePeriod.collectAsState()
+    val isCumulative by viewModel.isCumulative.collectAsState()
 
     val currencyFormatter = NumberFormat.getCurrencyInstance(Locale.getDefault())
     var showAllTags by remember { mutableStateOf(false) }
@@ -254,64 +165,43 @@ fun IntraAnalysisScreen(
         // Breakdown by tag
         if (expensesByTag.isNotEmpty()) {
             item {
-                Text(
-                    "Expenses by Tag",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(vertical = 8.dp)
+                TagBreakdownCard(
+                    sortedTagAmounts = expensesByTag.entries.sortedByDescending { it.value }
+                        .map { it.key to it.value },
+                    totalAmount = expenseAnalytics.totalAmount,
+                    showAll = showAllTags,
+                    onToggleShowAll = { showAllTags = !showAllTags },
+                    currencyFormatter = currencyFormatter
                 )
-            }
-            val sortedExpensesWithTags = expensesByTag.entries.sortedByDescending { it.value }
-            if (showAllTags) {
-                items(sortedExpensesWithTags) { (tag, amount) ->
-                    TagExpenseItem(
-                        tagName = tag,
-                        amount = currencyFormatter.format(amount),
-                        percentage = if (expenseAnalytics.totalAmount > 0) (amount.toFloat() / expenseAnalytics.totalAmount) * 100 else 0f
-                    )
-                }
-                item {
-                    TextButton(
-                        onClick = { showAllTags = false },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Show Less")
-                    }
-                }
-            } else {
-                val topTags =
-                    if (sortedExpensesWithTags.size > 7) sortedExpensesWithTags.take(7) else sortedExpensesWithTags
-                items(topTags) { (tag, amount) ->
-                    TagExpenseItem(
-                        tagName = tag,
-                        amount = currencyFormatter.format(amount),
-                        percentage = if (expenseAnalytics.totalAmount > 0) (amount.toFloat() / expenseAnalytics.totalAmount) * 100 else 0f
-                    )
-                }
-                item {
-                    TextButton(
-                        onClick = { showAllTags = true },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Show More")
-                    }
-                }
             }
         }
 
-        // Placeholder for future graph
         if (expensesByTag.isNotEmpty()) {
             item {
                 ExpensePieChart(
                     tagAmounts = expensesByTag,
                     modifier = Modifier.padding(vertical = 8.dp)
                 )
-                ExpenseTimeChart(
-                    timeData = viewModel.timeSeriesData.collectAsState().value,
-                    modifier = Modifier.padding(vertical = 8.dp)
-                )
             }
-        } else {
+        }
+
+        // The time chart renders its own empty state, so it is not gated on the tag breakdown
+        item {
+            ExpenseTimeChart(
+                series = chartSeries,
+                availableSeries = availableChartSeries,
+                selectedSeries = selectedChartSeries,
+                onToggleSeries = { viewModel.toggleChartSeries(it) },
+                aggregation = aggregation,
+                onAggregationChange = { viewModel.setSelectedTimePeriod(it) },
+                isCumulative = isCumulative,
+                onCumulativeChange = { viewModel.setCumulative(it) },
+                onSelectSeries = onSelectSeries,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+        }
+
+        if (expensesByTag.isEmpty()) {
             // Placeholder when no data is available
             item {
                 Card(
@@ -433,38 +323,75 @@ fun SummaryCard(totalAmount: String, monthlyAverage: String, expenseCount: Int) 
     }
 }
 
+/** All tag totals in one card; only the top [collapsedCount] are listed until expanded. */
 @Composable
-fun TagExpenseItem(tagName: String, amount: String, percentage: Float) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp)
-    ) {
-        Row(
+fun TagBreakdownCard(
+    sortedTagAmounts: List<Pair<String, Int>>,
+    totalAmount: Int,
+    showAll: Boolean,
+    onToggleShowAll: () -> Unit,
+    currencyFormatter: NumberFormat,
+    collapsedCount: Int = 7
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .padding(16.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Default.Label,
-                    contentDescription = tagName,
-                    modifier = Modifier.size(16.dp)
+            Text(
+                "Expenses by Tag",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            val shown = if (showAll) sortedTagAmounts else sortedTagAmounts.take(collapsedCount)
+            shown.forEachIndexed { index, (tag, amount) ->
+                if (index > 0) HorizontalDivider()
+                TagExpenseItem(
+                    tagName = tag,
+                    amount = currencyFormatter.format(amount),
+                    percentage = if (totalAmount > 0) (amount.toFloat() / totalAmount) * 100 else 0f
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(tagName)
             }
+            if (sortedTagAmounts.size > collapsedCount) {
+                TextButton(
+                    onClick = onToggleShowAll,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (showAll) "Show Less" else "Show More")
+                }
+            }
+        }
+    }
+}
 
-            Column(horizontalAlignment = Alignment.End) {
-                Text(amount, fontWeight = FontWeight.Bold)
-                Text(
-                    String.format("%.1f%%", percentage),
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+@Composable
+fun TagExpenseItem(tagName: String, amount: String, percentage: Float) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                Icons.Default.Label,
+                contentDescription = tagName,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(tagName)
+        }
+
+        Column(horizontalAlignment = Alignment.End) {
+            Text(amount, fontWeight = FontWeight.Bold)
+            Text(
+                String.format("%.1f%%", percentage),
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -620,22 +547,11 @@ fun TagFilterDialog(
                 } else {
                     LazyColumn(modifier = Modifier.fillMaxWidth()) {
                         items(matchingTags.toList()) { tag ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(
-                                    checked = selectedTags.contains(tag.tag),
-                                    onCheckedChange = { onTagToggle(tag.tag) }
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = tag.tag,
-                                    modifier = Modifier.clickable { onTagToggle(tag.tag) }
-                                )
-                            }
+                            SelectableRow(
+                                label = tag.tag,
+                                checked = selectedTags.contains(tag.tag),
+                                onToggle = { onTagToggle(tag.tag) }
+                            )
                         }
                     }
 
@@ -697,46 +613,147 @@ fun DateRangePickerModal(
     }
 }
 
+/** A checkbox + label row shared by the tag filter and chart series dialogs. */
 @Composable
-fun InterAnalysisSummaryCard(totalBuckets: Int, numberOfExpenses: Int) {
-    Card(
-        modifier = Modifier.fillMaxWidth()
+private fun SelectableRow(
+    label: String,
+    checked: Boolean,
+    onToggle: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Text(
-                "Summary",
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold
-            )
+        Checkbox(
+            checked = checked,
+            onCheckedChange = { onToggle() }
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = label,
+            modifier = Modifier.clickable { onToggle() }
+        )
+    }
+}
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column {
-                    Text("Number of Buckets", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("$totalBuckets", fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text("Number of Expenses", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("$numberOfExpenses", fontWeight = FontWeight.Bold, fontSize = 20.sp)
+/**
+ * Picks which lines the expense time chart draws. Independent of the tag filter, which decides
+ * which expenses are analysed in the first place. Total and Other have their own checkboxes;
+ * tags are found through the search box and shown as removable chips once selected.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ChartSeriesDialog(
+    availableSeries: List<String>,
+    selectedSeries: Set<String>,
+    onToggle: (String) -> Unit,
+    onReset: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val tagSeries = availableSeries.filter {
+        it != AnalyticsViewModel.TOTAL_SERIES && it != AnalyticsViewModel.OTHER_SERIES
+    }
+    val selectedTagSeries = tagSeries.filter { selectedSeries.contains(it) }
+    var query by remember { mutableStateOf("") }
+    val suggestions = if (query.isBlank()) emptyList() else tagSeries.filter {
+        !selectedSeries.contains(it) && it.contains(query.trim(), ignoreCase = true)
+    }.take(6)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Chart Series") },
+        text = {
+            Column {
+                Text(
+                    "Choose what the trend chart plots.",
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                SelectableRow(
+                    label = "Total",
+                    checked = selectedSeries.contains(AnalyticsViewModel.TOTAL_SERIES),
+                    onToggle = { onToggle(AnalyticsViewModel.TOTAL_SERIES) }
+                )
+                SelectableRow(
+                    label = "Other (unselected tags combined)",
+                    checked = selectedSeries.contains(AnalyticsViewModel.OTHER_SERIES),
+                    onToggle = { onToggle(AnalyticsViewModel.OTHER_SERIES) }
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                if (tagSeries.isEmpty()) {
+                    Text("No tags in the selected period")
+                } else {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        label = { Text("Search tags") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Text,
+                            imeAction = ImeAction.Done
+                        ),
+                        singleLine = true
+                    )
+                    suggestions.forEach { tag ->
+                        Text(
+                            text = tag,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onToggle(tag)
+                                    query = ""
+                                }
+                                .padding(vertical = 10.dp, horizontal = 4.dp)
+                        )
+                    }
+                    if (query.isNotBlank() && suggestions.isEmpty()) {
+                        Text(
+                            "No matching tags",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+                    }
+
+                    if (selectedTagSeries.isNotEmpty()) {
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            selectedTagSeries.forEach { tag ->
+                                InputChip(
+                                    selected = true,
+                                    onClick = { onToggle(tag) },
+                                    label = { Text(tag) },
+                                    trailingIcon = {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Remove $tag",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column {
-                    Text("Monthly Average", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("0", fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                }
+        },
+        dismissButton = {
+            TextButton(onClick = onReset) {
+                Text("Reset")
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) {
+                Text("Done")
             }
         }
-    }
+    )
 }

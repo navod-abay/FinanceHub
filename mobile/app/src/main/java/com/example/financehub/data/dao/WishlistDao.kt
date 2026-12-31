@@ -15,7 +15,7 @@ data class WishListValues (
 
 @Dao
 interface WishlistDao {
-    @Query("SELECT * FROM wishlist WHERE  syncOperation != 'DELETE' ORDER BY createdAt DESC")
+    @Query("SELECT * FROM wishlist WHERE syncOperation IS NOT 'DELETE' ORDER BY createdAt DESC")
     fun getAllWishlistItems(): Flow<List<WishlistWithTags>>
 
     @Query("SELECT * FROM wishlist WHERE serverId = :serverId LIMIT 1")

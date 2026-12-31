@@ -48,8 +48,8 @@ class WishlistRepository(
             )
             wishlistTagsDao.insertWishlistTag(crossRef)
         }
-        
-        // Trigger sync? Handled by SyncManager periodic or manual.
+
+        syncManager.requestBackgroundSync()
     }
 
     suspend fun updateWishlistItem(item: Wishlist, tagIds: List<Tags>) {
@@ -93,6 +93,8 @@ class WishlistRepository(
                 }
             }
         }
+
+        syncManager.requestBackgroundSync()
     }
 
     fun getWishlistValues(): Flow<Pair<Int, Int>> {
@@ -135,6 +137,7 @@ class WishlistRepository(
              // That's a BUG in my DAO! Pending sync Create/Update items SHOULD be shown.
              // Only DELETE operation items should be hidden, or maybe I should check `syncOperation != 'DELETE'`.
              // I need to fix DAO query.
+            syncManager.requestBackgroundSync()
         } else {
             // Local only, just delete
             wishlistDao.deleteWishlist(item)

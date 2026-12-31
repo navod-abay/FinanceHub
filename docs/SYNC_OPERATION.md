@@ -61,11 +61,12 @@ This allows deterministic batch construction and later per-group result processi
 
 ## 4. End-to-End Sync Lifecycle
 
-`SyncManager.performFullSync()` executes three phases:
+`SyncManager.performFullSync()` executes two phases:
 
 1. Push local pending changes (atomic groups).
 2. Pull server updates since last successful sync timestamp.
-3. Cleanup local old data (90-day retention).
+
+There is no local data cleanup: the device is the source of truth, so a sync never deletes local rows except those whose DELETE the server has applied.
 
 ### 4.1 Phase A: Marking Changes as Pending (Client)
 
@@ -201,13 +202,16 @@ The Android `SyncManager` currently uses atomic push + updated-data pull for ful
 ## 6. WorkManager and Runtime Triggering
 
 ### Connectivity monitoring
-- `ConnectivityMonitorWorker` runs periodically and calls `health` endpoint.
-- Updates global reachability in `ConnectivityState`.
+- `ConnectivityMonitorWorker` runs once per app open (`SyncTrigger.checkConnectivityNow`) and calls the `health` endpoint.
+- It only updates reachability in `ConnectivityState` for the sync indicator; it does not trigger syncs.
 
 ### Sync triggering
-- Manual or background triggers call `SyncTrigger.triggerSync(...)`.
-- `SyncWorker` checks reachability, then runs `SyncManager.performFullSync()`.
-- Worker returns retry on failure, enabling backoff/retry policy.
+- Every local change calls `SyncTrigger.requestSync(...)`: via `SyncManager.markForSync`, or `SyncManager.requestBackgroundSync()` for wishlist changes. `MainActivity` also requests one on startup.
+- The request is unique one-time work (`pending_sync`, `KEEP`) with an `UNMETERED` network constraint, a 1-minute initial delay and exponential backoff from 5 minutes. WorkManager runs it when a matching network is available, even if the app is not running.
+- `SyncWorker` returns success without any network call when `SyncGroupDao.hasAnyPendingSync()` is false; otherwise it runs `SyncManager.performFullSync()`.
+- Worker returns retry on failure and gives up after 10 attempts; the next local change or app start requests it again.
+- Adding an expense and the Home screen sync button call `performFullSync()` directly, outside WorkManager.
+- There is no periodic sync.
 
 ## 7. Conflict Resolution Policy
 
@@ -246,23 +250,21 @@ This is useful for diagnosing missing mappings, duplicate retry behavior, and gr
 
 These are behaviorally important details observed in current code:
 
-1. Partial pending-flag clearing for successful groups
-- `clearPendingSyncForGroup` currently has implemented metadata reset only for `expense` and `tag`.
-- Other entity types in the `when` branch are placeholders.
-- Impact: groups may report success, but some entities can remain pending locally.
+1. Pending clearing after a successful group
+- The server returns mappings only for creates, but a successful group was applied as a whole, so `updateSyncDataForGroup` clears every entity in it via `markEntitySynced`.
+- Rows keep their existing `serverId` unless a create mapping supplies one. Rows whose DELETE succeeded are removed locally.
+- The pull must therefore never return soft-deleted rows: `updated-data` filters `deleted_at IS NULL` for expenses, tags, targets and wishlist items.
 
-2. Server ID handling during pending clear
-- For expense/tag, pending-clear update sets `serverId = null` in current code path.
-- Impact: may drop known server linkage if not restored elsewhere.
+2. wishlist_tag identity
+- `wishlist_tags` has a composite key, so `SyncGroupEntity.localId` holds (wishlistId, tagID) packed by `packWishlistTagId`.
+- The clientId sent to the server is the row's UUID `id`; its create mapping is applied by UUID, not through `validateSyncGroup`.
 
-3. Wishlist/wishlist_tag local ID conversion quirks
-- Group builder and operation builders use hash-based conversions in multiple places (`hashCode` paths).
-- `wishlist_tag` grouping references tag hash while fetch-by-sync-id expects UUID-like sync id.
-- Impact: wishlist tag operations may fail to load/build reliably for sync.
+3. Local deletes that never reach the server
+- `ExpenseRepository.removeTagFromExpense`, `deleteExpense` (for its expense-tag links) and `deleteTarget` mark rows for DELETE and then delete them locally straight away, so the group builder never sees them.
+- Impact: the server keeps removed expense-tag links and deleted targets.
 
-4. Pending detection excludes wishlist entities in repository sync check
-- `ExpenseRepository.hasPendingSync()` checks expense/tag/target/expense_tag/graph_edge, not wishlist/wishlist_tag.
-- Impact: pending indicators and auto-trigger logic can miss wishlist-related pending work.
+4. Pending detection
+- `SyncGroupDao.hasAnyPendingSync()` covers all seven synced tables. `ExpenseRepository.hasPendingSync()` still skips wishlist and wishlist_tag.
 
 5. Legacy and atomic paths coexist
 - Codebase still contains legacy sync and batch sync paths alongside atomic path.
@@ -286,11 +288,9 @@ Example: user creates an expense with a new tag while offline.
 
 For reliable production behavior, prioritize these fixes:
 
-1. Complete `clearPendingSyncForGroup` handling for all entity types.
-2. Preserve/propagate correct `serverId` when clearing pending sync metadata.
-3. Normalize wishlist/wishlist_tag ID handling (remove hash-based surrogate conversion).
-4. Include wishlist tables in pending-sync aggregation.
-5. Decide a single canonical sync path (atomic vs legacy/batch) and deprecate the rest.
+1. Keep expense-tag links and targets locally until their DELETE has synced (section 10, item 3).
+2. Include wishlist tables in `ExpenseRepository.hasPendingSync()`.
+3. Decide a single canonical sync path (atomic vs legacy/batch) and deprecate the rest.
 
 ## 13. Source Pointers
 

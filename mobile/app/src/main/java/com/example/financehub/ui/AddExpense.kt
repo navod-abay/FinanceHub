@@ -4,7 +4,9 @@ import android.os.Build
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.foundation.text.KeyboardOptions
@@ -17,10 +19,12 @@ import com.example.financehub.viewmodel.ExpenseViewModel
 
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.Layout
@@ -194,12 +198,11 @@ fun ExpenseForm(
             style = MaterialTheme.typography.titleMedium
         )
 
-        // Selected tags
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            items(selectedTags.toList()) { tag ->
+        Row (horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().horizontalScroll(state = rememberScrollState())
+        ){
+            selectedTags.forEach { tag ->
                 InputChip(
                     selected = true,
                     onClick = { },
@@ -218,7 +221,7 @@ fun ExpenseForm(
                     }
                 )
             }
-            items(newTags) { tag ->
+            newTags.forEach { tag ->
                 InputChip(
                     selected = true,
                     onClick = { },
@@ -237,6 +240,33 @@ fun ExpenseForm(
                     }
                 )
             }
+        }
+        // Selected tags
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+//            items(selectedTags.toList()) { tag ->
+//                InputChip(
+//                    selected = true,
+//                    onClick = { },
+//                    label = { Text(tag.tag) },
+//                    trailingIcon = {
+//                        IconButton(
+//                            onClick = {
+//                                viewModel.deselectTag(tag)
+//                            }
+//                        ) {
+//                            Icon(
+//                                Icons.Default.Close,
+//                                contentDescription = "Remove tag"
+//                            )
+//                        }
+//                    }
+//                )
+//            }
+//            items(newTags) { tag ->
+//            }
             items(suggestedTags) { tag ->
                 InputChip(
                     selected = false,

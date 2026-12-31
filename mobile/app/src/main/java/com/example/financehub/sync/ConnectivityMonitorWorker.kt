@@ -9,8 +9,8 @@ import com.example.financehub.network.safeApiCall
 import com.example.financehub.network.NetworkResult
 
 /**
- * Background worker to monitor WiFi connectivity to home network
- * and update global connectivity state
+ * One-off server health check that updates the reachability shown in the sync indicator.
+ * Syncing itself is triggered by local changes (see SyncTrigger.requestSync), not by this check.
  */
 class ConnectivityMonitorWorker(
     context: Context,
@@ -44,15 +44,7 @@ class ConnectivityMonitorWorker(
         val isReachable = result is NetworkResult.Success<*>
         Log.d(TAG, "Server reachability test result: $isReachable")
         ConnectivityState.updateServerReachability(isReachable)
-        if (isReachable) {
-            Log.d(TAG, "Server is reachable")
-            // If server is reachable and we have pending syncs, trigger sync
-            Log.d(TAG, "Pending sync count: ${ConnectivityState.pendingSyncCount.value}")
-            if (ConnectivityState.pendingSyncCount.value > 0) {
-                Log.d(TAG, "Server reachable with pending syncs - triggering sync")
-                SyncTrigger.triggerSync(applicationContext)
-            }
-        } else if (result is NetworkResult.Error) {
+        if (result is NetworkResult.Error) {
             Log.d(TAG, "Server is not reachable: ${result.exception.message}")
         }
     }
